@@ -8,17 +8,18 @@
 #include "validation.h"
 
 /* ------------------------------------------------------------------ */
-/*  Tunable parameters (demonstration only)                            */
+/*  Tunable parameters                                                 */
 /* ------------------------------------------------------------------ */
 
 #define PERIOD_US     250000   /* pause between periodic executions (us) */
 
-/* Fault injection: TB fails on its FAULT_AFTER-th forward send by sending one
- * unreasonable value to its successor and then stopping (it crashes). This is
- * the scenario drawn in the assignment diagram (TB sends a wrong value to TC). */
-#define FAULTY_ID     'B'
-#define FAULT_AFTER   4
-#define FAULT_VALUE   999      /* outside fb's window [50,100] -> detectable  */
+/*
+ * There is NO simulated/injected failure. A thread is considered failed only
+ * when the value it actually transmits is judged unreasonable by its receiver.
+ * To test robustness, edit functions.c so that fa(), fb() or fc() returns a
+ * value outside its window (see validation.c) — the system will detect it,
+ * isolate the thread and reconfigure on its own.
+ */
 
 /* ------------------------------------------------------------------ */
 /*  Shared runtime state (configured by redundancy_init)               */
@@ -60,6 +61,15 @@ static void mark_failed(int who)
     pthread_mutex_lock(&alive_mtx);
     alive[who] = 0;
     pthread_mutex_unlock(&alive_mtx);
+}
+
+/* Has this thread itself been declared failed by a peer? */
+static int is_alive(int who)
+{
+    pthread_mutex_lock(&alive_mtx);
+    int a = alive[who];
+    pthread_mutex_unlock(&alive_mtx);
+    return a;
 }
 
 /* First operational thread found scanning clockwise from 'home' (inclusive).
@@ -149,7 +159,6 @@ void *worker(void *arg)
     int  me = self->index;
 
     int notified  = 0;  /* have we already emitted the single -5 notice? */
-    int sends     = 0;  /* number of forward sends made by this thread   */
     int lone_msg  = 0;  /* printed the "sole survivor" banner already?   */
 
     /*
@@ -162,7 +171,6 @@ void *worker(void *arg)
     {
         int succ = next_alive(me);
         int v    = identity_value(id);
-        sends++;
         printf("[INIT]  T%c sends %d to T%c via Canal %c%c   (initiates the ring, Rule 8)\n",
                id, v, 'A' + succ, id, 'A' + succ);
         send_message(CH[me][succ], v);
@@ -174,6 +182,16 @@ void *worker(void *arg)
     {
         /* 1. Periodic execution of the active/inherited functions. */
         execute_active_functions(me, id);
+
+        /* 1b. Self-isolation (Rule 6): if a peer has declared us failed (because
+         *     a value we transmitted was unreasonable), we stop taking part —
+         *     no more sends or receives. */
+        if (!is_alive(me))
+        {
+            printf("[ISOLATED] T%c was detected as failed -> stops "
+                   "sending/receiving (Rule 6)\n", id);
+            break;
+        }
 
         /* 2. Sole survivor: runs every function, no communication
          *    (Rules 3 and 6 — a lone thread neither sends nor receives). */
@@ -213,7 +231,6 @@ void *worker(void *arg)
             {
                 int succ = next_alive(me);
                 int v    = identity_value(id);
-                sends++;
                 printf("T%c sends %d to T%c via Canal %c%c\n",
                        id, v, 'A' + succ, id, 'A' + succ);
                 send_message(CH[me][succ], v);
@@ -246,20 +263,11 @@ void *worker(void *arg)
             continue;
         }
 
-        /* 4c. Value is reasonable -> forward our own function's value clockwise. */
+        /* 4c. Value is reasonable -> forward our own function's value clockwise.
+         *     If our own function has been tampered with (functions.c), this is
+         *     where the wrong value goes out and our successor will catch it. */
         int succ = next_alive(me);
         int out  = identity_value(id);
-
-        /* ---- fault injection: simulate this thread crashing ---- */
-        sends++;
-        if (id == FAULTY_ID && sends == FAULT_AFTER)
-        {
-            printf("** [FAULT INJECTED] T%c sends WRONG value %d to T%c via Canal %c%c, "
-                   "then stops **\n", id, FAULT_VALUE, 'A' + succ, id, 'A' + succ);
-            send_message(CH[me][succ], FAULT_VALUE);
-            mark_failed(me);   /* Rule 6: stops sending/receiving from now on */
-            return NULL;       /* simulate the crash */
-        }
 
         printf("T%c sends %d to T%c via Canal %c%c\n",
                id, out, 'A' + succ, id, 'A' + succ);

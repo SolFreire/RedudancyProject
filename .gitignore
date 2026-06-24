@@ -1,0 +1,9 @@
+# Compiled binary
+redundancy
+redundancy.exe
+
+# Object files
+*.o
+
+# macOS
+.DS_Store

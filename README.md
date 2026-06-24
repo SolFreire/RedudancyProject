@@ -83,10 +83,12 @@ Cada função tem um "dono": a primeira thread **viva** encontrada no sentido ho
 |:------|:--------|:--------------|
 | `[INIT]` | início | `TA` envia o primeiro valor por `Canal AB` (Regra 8). |
 | **Anel horário** | todas vivas | Token circula `TA→TB→TC→TA`; cada uma executa sua função e encaminha o resultado. |
-| `[FAULT INJECTED]` | falha simulada | A thread defeituosa envia um valor fora da faixa e para (simula crash). |
 | `[FAILURE DETECTED]` | valor não razoável | A sucessora detecta, isola a falha (Regra 6), **herda** a função (Regra 2) e notifica a próxima com `-5` (Regra 7). |
 | `[RECONFIGURE]` | recebimento de `-5` | A thread aprende qual falhou e passa a comunicar **nos dois sentidos** com a sobrevivente. |
+| `[ISOLATED]` | a própria thread foi marcada como falha | A thread defeituosa para de enviar/receber por conta própria (Regra 6). |
 | `[SOLE SURVIVOR]` | 2 falhas | A única thread restante executa `fa`, `fb` e `fc` periodicamente, sem comunicação (Regras 3 e 6). |
+
+> **Não há falha programada.** Uma thread só é considerada falha quando o valor que ela **realmente transmite** é julgado não razoável pelo receptor. Com as funções corretas, o anel roda saudável para sempre.
 
 ---
 
@@ -111,45 +113,54 @@ A chave do teste é o **remetente** (e não o receptor): após a reconfiguraçã
 
 ---
 
-## 5. Falha simulada (configurável)
+## 5. Como testar a robustez (alterando `functions.c`)
 
-Como as funções sempre retornam valores corretos, a falha é **injetada** para demonstração. As constantes ficam no topo de `thread.c`:
+Não existe falha simulada no código. A detecção é **guiada pelos valores reais** das funções, então para provocar uma falha basta fazer uma função retornar um valor **fora da faixa** de razoabilidade e recompilar. Edite `functions.c`:
 
 ```c
-#define PERIOD_US   250000   /* intervalo entre execuções periódicas (µs) */
-#define FAULTY_ID   'B'      /* qual thread falha                          */
-#define FAULT_AFTER 4        /* falha no N-ésimo envio da thread           */
-#define FAULT_VALUE 999      /* valor fora da faixa -> detectável          */
+int fb(void)
+{
+    return 7;   /* valor adulterado: fora de [50,100] -> será detectado */
+}
 ```
 
-Por padrão, `TB` envia `999` (fora de `[50,100]`) no seu 4º envio e para — exatamente o cenário do diagrama do enunciado. Para demonstrar o estado `[SOLE SURVIVOR]` (Regra 3), basta induzir uma segunda falha (ex.: alterar a lógica de injeção para também derrubar `TC` após a reconfiguração).
+```bash
+make clean && make run
+```
+
+O que acontece: `TB` envia `7` para `TC`; `TC` reprova no teste de razoabilidade, **detecta** a falha de `TB`, **herda** `fb()`, **notifica** `TA` com `-5`; `TA` **reconfigura** e passa a falar nos dois sentidos com `TC`; `TB` se **auto-isola**. Tudo automático.
+
+Comportamento conforme o que você alterar:
+
+- **Função correta** (`5`, `50`, `100`) → aceita; anel saudável.
+- **Valor ainda dentro da faixa** (ex.: `fa()` retornar `8`, que está em `[5,10]`) → considerado razoável, **não** é falha (é assim que o enunciado define o teste).
+- **Valor fora da faixa** → falha detectada e failover.
+- **Duas funções fora da faixa** → duas falhas; a thread restante vira `[SOLE SURVIVOR]` e executa as três funções (Regra 3).
+
+> A única constante de ajuste em `thread.c` é `PERIOD_US` (intervalo entre execuções periódicas).
 
 ---
 
 ## 6. Saída de exemplo
 
-Trecho real da execução (normal → falha → reconfiguração):
+Trecho real de execução com `fb()` adulterada para `7` (normal → falha → reconfiguração):
 
 ```
 [INIT]  TA sends 5 to TB via Canal AB   (initiates the ring, Rule 8)
    [exec] TA runs fa() -> 5
-   [exec] TB runs fb() -> 50
+   [exec] TB runs fb() -> 7
    [exec] TC runs fc() -> 100
 TB receives 5 from TA via Canal AB
-TB sends 50 to TC via Canal BC
-TC receives 50 from TB via Canal BC
-TC sends 100 to TA via Canal CA
-TA receives 100 from TC via Canal CA
-...
-** [FAULT INJECTED] TB sends WRONG value 999 to TC via Canal BC, then stops **
-TC receives 999 from TB via Canal BC
-[FAILURE DETECTED] TC finds value 999 from TB unreasonable -> TB failed
+TB sends 7 to TC via Canal BC
+TC receives 7 from TB via Canal BC
+[FAILURE DETECTED] TC finds value 7 from TB unreasonable -> TB failed
    TC inherits TB's function (will run it from now on)
    TC notifies TA with -5 via Canal CA (single failure notice, Rule 7)
-   [exec] TC runs fb() -> 50
+   [exec] TC runs fb() -> 7
    [exec] TC runs fc() -> 100
 TA receives -5 from TC via Canal CA
 [RECONFIGURE] TA got -5 -> learns TB failed; now communicates both ways with TC
+[ISOLATED] TB was detected as failed -> stops sending/receiving (Rule 6)
 TA sends 5 to TC via Canal AC
 TC receives 5 from TA via Canal AC
 TC sends 100 to TA via Canal CA
