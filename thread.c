@@ -17,21 +17,25 @@
  * There is NO simulated/injected failure. A thread is considered failed only
  * when the value it actually transmits is judged unreasonable by its receiver.
  * To test robustness, edit functions.c so that fa(), fb() or fc() returns a
- * value outside its window (see validation.c) — the system will detect it,
- * isolate the thread and reconfigure on its own.
+ * value outside its window (see validation.c) — the system will detect it and
+ * reconfigure on its own.
  */
 
 /* ------------------------------------------------------------------ */
-/*  Shared runtime state (configured by redundancy_init)               */
+/*  Shared infrastructure (configured once by redundancy_init)         */
 /* ------------------------------------------------------------------ */
 
-/* CH[from][to] is the directional channel from thread 'from' to thread 'to'.
- * Index convention: A = 0, B = 1, C = 2. The diagonal is unused (NULL). */
-static Channel        *CH[3][3];
-
-/* alive[i] != 0  while thread i is still operational. */
-static int             alive[3] = { 1, 1, 1 };
-static pthread_mutex_t alive_mtx = PTHREAD_MUTEX_INITIALIZER;
+/*
+ * CH[from][to] is the directional channel from thread 'from' to thread 'to'.
+ * Index convention: A = 0, B = 1, C = 2. The diagonal is unused (NULL).
+ *
+ * NOTE: the channels are the ONLY shared state. There is deliberately no shared
+ * "who is alive" array: a thread learns about a failure exclusively through the
+ * messages it receives (a direct unreasonable value, or a -5 notice). Each
+ * thread keeps its OWN private liveness view (see worker()), so e.g. TA can
+ * only know that TB failed because TC told it so over Canal CA.
+ */
+static Channel *CH[3][3];
 
 void redundancy_init(Channel *AB, Channel *AC,
                      Channel *BA, Channel *BC,
@@ -40,79 +44,49 @@ void redundancy_init(Channel *AB, Channel *AC,
     CH[0][1] = AB;  CH[0][2] = AC;
     CH[1][0] = BA;  CH[1][2] = BC;
     CH[2][0] = CA;  CH[2][1] = CB;
-
-    alive[0] = alive[1] = alive[2] = 1;
 }
 
 /* ------------------------------------------------------------------ */
-/*  Small helpers over the shared 'alive' set (all lock internally)    */
+/*  Helpers over a thread's PRIVATE 'alive' view (no locks needed)     */
 /* ------------------------------------------------------------------ */
 
-static int num_alive(void)
+static int num_alive(const int *alive)
 {
-    pthread_mutex_lock(&alive_mtx);
-    int n = alive[0] + alive[1] + alive[2];
-    pthread_mutex_unlock(&alive_mtx);
-    return n;
+    return alive[0] + alive[1] + alive[2];
 }
 
-static void mark_failed(int who)
+/* First operational thread (in this view) scanning clockwise from 'home'
+ * (inclusive). This is the thread that "owns" — and runs — home's function. */
+static int owner_of(const int *alive, int home)
 {
-    pthread_mutex_lock(&alive_mtx);
-    alive[who] = 0;
-    pthread_mutex_unlock(&alive_mtx);
-}
-
-/* Has this thread itself been declared failed by a peer? */
-static int is_alive(int who)
-{
-    pthread_mutex_lock(&alive_mtx);
-    int a = alive[who];
-    pthread_mutex_unlock(&alive_mtx);
-    return a;
-}
-
-/* First operational thread found scanning clockwise from 'home' (inclusive).
- * This is the thread that "owns" — and therefore executes — home's function. */
-static int owner_of(int home)
-{
-    pthread_mutex_lock(&alive_mtx);
-    int found = home;
     for (int k = 0; k < 3; k++)
     {
         int cand = (home + k) % 3;
-        if (alive[cand]) { found = cand; break; }
+        if (alive[cand]) return cand;
     }
-    pthread_mutex_unlock(&alive_mtx);
-    return found;
+    return home;
 }
 
 /* Next operational thread clockwise after 'me' (the message successor). */
-static int next_alive(int me)
+static int next_alive(const int *alive, int me)
 {
-    pthread_mutex_lock(&alive_mtx);
-    int found = me;
     for (int k = 1; k <= 3; k++)
     {
         int cand = (me + k) % 3;
-        if (alive[cand]) { found = cand; break; }
+        if (alive[cand]) return cand;
     }
-    pthread_mutex_unlock(&alive_mtx);
-    return found;
+    return me;
 }
 
 /* Previous operational thread clockwise before 'me' (the message predecessor). */
-static int prev_alive(int me)
+static int prev_alive(const int *alive, int me)
 {
-    pthread_mutex_lock(&alive_mtx);
-    int found = me;
     for (int k = 1; k <= 3; k++)
     {
         int cand = (me - k + 3) % 3;
-        if (alive[cand]) { found = cand; break; }
+        if (alive[cand]) return cand;
     }
-    pthread_mutex_unlock(&alive_mtx);
-    return found;
+    return me;
 }
 
 /* ------------------------------------------------------------------ */
@@ -120,16 +94,17 @@ static int prev_alive(int me)
 /* ------------------------------------------------------------------ */
 
 /*
- * A thread runs every function it currently "owns". Normally each thread owns
- * only its own function; after a failure the survivor immediately inherits the
- * dead thread's function (owner_of scans clockwise), so fa/fb/fc keep running.
- * If only one thread is left it owns all three (Consideracao 3).
+ * A thread runs every function it currently "owns" (in its own view). Normally
+ * each thread owns only its own function; once it learns a peer failed, the
+ * survivor inherits the dead thread's function (owner_of scans clockwise), so
+ * fa/fb/fc keep running. If only one thread remains it owns all three
+ * (Consideracao 3).
  */
-static void execute_active_functions(int me, char id)
+static void execute_active_functions(const int *alive, int me, char id)
 {
-    if (owner_of(0) == me) { printf("   [exec] T%c runs fa() -> %d\n", id, fa()); }
-    if (owner_of(1) == me) { printf("   [exec] T%c runs fb() -> %d\n", id, fb()); }
-    if (owner_of(2) == me) { printf("   [exec] T%c runs fc() -> %d\n", id, fc()); }
+    if (owner_of(alive, 0) == me) { printf("   [exec] T%c runs fa() -> %d\n", id, fa()); }
+    if (owner_of(alive, 1) == me) { printf("   [exec] T%c runs fb() -> %d\n", id, fb()); }
+    if (owner_of(alive, 2) == me) { printf("   [exec] T%c runs fc() -> %d\n", id, fc()); }
 
     usleep(PERIOD_US);
 }
@@ -158,8 +133,16 @@ void *worker(void *arg)
     char id = self->id;
     int  me = self->index;
 
-    int notified  = 0;  /* have we already emitted the single -5 notice? */
-    int lone_msg  = 0;  /* printed the "sole survivor" banner already?   */
+    /*
+     * PRIVATE liveness view: this thread's own belief about who is operational.
+     * It starts "everyone alive" and is updated ONLY by messages this thread
+     * receives. There is no shared array, so a failure becomes known here only
+     * through the channels — never by peeking at another thread's memory.
+     */
+    int alive[3] = { 1, 1, 1 };
+
+    int notified = 0;  /* have we already emitted the single -5 notice? */
+    int lone_msg = 0;  /* printed the "sole survivor" banner already?   */
 
     /*
      * Rule 8 + diagram step 1 for TA: "Inicia comunicacao enviando 5 para TB."
@@ -169,7 +152,7 @@ void *worker(void *arg)
      */
     if (id == 'A')
     {
-        int succ = next_alive(me);
+        int succ = next_alive(alive, me);
         int v    = identity_value(id);
         printf("[INIT]  T%c sends %d to T%c via Canal %c%c   (initiates the ring, Rule 8)\n",
                id, v, 'A' + succ, id, 'A' + succ);
@@ -181,21 +164,11 @@ void *worker(void *arg)
     while (1)
     {
         /* 1. Periodic execution of the active/inherited functions. */
-        execute_active_functions(me, id);
+        execute_active_functions(alive, me, id);
 
-        /* 1b. Self-isolation (Rule 6): if a peer has declared us failed (because
-         *     a value we transmitted was unreasonable), we stop taking part —
-         *     no more sends or receives. */
-        if (!is_alive(me))
-        {
-            printf("[ISOLATED] T%c was detected as failed -> stops "
-                   "sending/receiving (Rule 6)\n", id);
-            break;
-        }
-
-        /* 2. Sole survivor: runs every function, no communication
+        /* 2. Sole survivor (in MY view): runs every function, no communication
          *    (Rules 3 and 6 — a lone thread neither sends nor receives). */
-        if (num_alive() == 1)
+        if (num_alive(alive) == 1)
         {
             if (!lone_msg)
             {
@@ -207,7 +180,7 @@ void *worker(void *arg)
         }
 
         /* 3. Receive the token from the current predecessor. */
-        int pred = prev_alive(me);
+        int pred = prev_alive(alive, me);
         int val  = receive_message(CH[pred][me]);
 
         /* Log every reception: value, sender and the channel it came through. */
@@ -215,21 +188,22 @@ void *worker(void *arg)
                id, val, 'A' + pred, 'A' + pred, id);
 
         /* 4a. The predecessor forwarded a failure notice (-5). The thread that
-         *     actually failed is the remaining one (neither us nor pred).
-         *     (Diagram step 3 for TA: it learns TB failed from TC's -5.) */
+         *     actually failed is the remaining one (neither us nor pred). This
+         *     is the ONLY way we learn about a failure two hops back — e.g. TA
+         *     learns TB failed solely because TC sent -5 over Canal CA. */
         if (val == -5)
         {
             int failed = 3 - me - pred;
-            mark_failed(failed);
+            alive[failed] = 0;   /* update OUR private view */
             printf("[RECONFIGURE] T%c got -5 -> learns T%c failed; "
                    "now communicates both ways with T%c\n",
-                   id, 'A' + failed, 'A' + prev_alive(me));
+                   id, 'A' + failed, 'A' + prev_alive(alive, me));
 
             /* Keep the single token alive: forward our value to the new
              * successor so the two survivors settle into bidirectional ping-pong. */
-            if (num_alive() >= 2)
+            if (num_alive(alive) >= 2)
             {
-                int succ = next_alive(me);
+                int succ = next_alive(alive, me);
                 int v    = identity_value(id);
                 printf("T%c sends %d to T%c via Canal %c%c\n",
                        id, v, 'A' + succ, id, 'A' + succ);
@@ -244,16 +218,16 @@ void *worker(void *arg)
             printf("[FAILURE DETECTED] T%c finds value %d from T%c unreasonable "
                    "-> T%c failed\n", id, val, 'A' + pred, 'A' + pred);
 
-            mark_failed(pred);  /* pred no longer takes part (Rule 6) */
+            alive[pred] = 0;     /* OUR view: predecessor is gone (Rule 6) */
             printf("   T%c inherits T%c's function (will run it from now on)\n",
                    id, 'A' + pred);
 
             /* Rule 7: inform the successor of the failure exactly once, with -5,
              * but only while a ring of two still exists. The dead predecessor's
              * function is inherited automatically (owner_of) next iteration. */
-            if (!notified && num_alive() >= 2)
+            if (!notified && num_alive(alive) >= 2)
             {
-                int succ = next_alive(me);
+                int succ = next_alive(alive, me);
                 printf("   T%c notifies T%c with -5 via Canal %c%c "
                        "(single failure notice, Rule 7)\n",
                        id, 'A' + succ, id, 'A' + succ);
@@ -266,7 +240,7 @@ void *worker(void *arg)
         /* 4c. Value is reasonable -> forward our own function's value clockwise.
          *     If our own function has been tampered with (functions.c), this is
          *     where the wrong value goes out and our successor will catch it. */
-        int succ = next_alive(me);
+        int succ = next_alive(alive, me);
         int out  = identity_value(id);
 
         printf("T%c sends %d to T%c via Canal %c%c\n",

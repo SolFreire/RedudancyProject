@@ -75,6 +75,10 @@ Cada thread **envia sempre o retorno da sua própria função** (a *função ide
 
 Cada função tem um "dono": a primeira thread **viva** encontrada no sentido horário a partir da sua origem (`owner_of`). Assim, quando uma thread morre, sua sucessora viva assume a função imediatamente, e o conjunto `{fa, fb, fc}` continua integralmente em execução. Se sobrar **uma só** thread, ela passa a ser dona das três (Regra 3).
 
+### Conhecimento de falha (troca de mensagens pura)
+
+Os **canais são o único estado compartilhado**. Não existe um vetor global de "quem está viva": cada thread mantém a **sua própria visão privada** (`int alive[3]` local), atualizada **exclusivamente** pelas mensagens que ela recebe — um valor não razoável detectado diretamente, ou um aviso `-5`. Consequência: a `TA` só fica sabendo da falha da `TB` porque a `TC` a comunicou pelo `Canal CA` (o `-5`); nenhuma thread "espia" a memória de outra. A thread defeituosa, por sua vez, não recebe aviso nenhum (Regra 6) e simplesmente fica bloqueada num `receive` — o modelo honesto de um *crash*.
+
 ---
 
 ## 3. Máquina de estados
@@ -83,9 +87,9 @@ Cada função tem um "dono": a primeira thread **viva** encontrada no sentido ho
 |:------|:--------|:--------------|
 | `[INIT]` | início | `TA` envia o primeiro valor por `Canal AB` (Regra 8). |
 | **Anel horário** | todas vivas | Token circula `TA→TB→TC→TA`; cada uma executa sua função e encaminha o resultado. |
-| `[FAILURE DETECTED]` | valor não razoável | A sucessora detecta, isola a falha (Regra 6), **herda** a função (Regra 2) e notifica a próxima com `-5` (Regra 7). |
-| `[RECONFIGURE]` | recebimento de `-5` | A thread aprende qual falhou e passa a comunicar **nos dois sentidos** com a sobrevivente. |
-| `[ISOLATED]` | a própria thread foi marcada como falha | A thread defeituosa para de enviar/receber por conta própria (Regra 6). |
+| `[FAILURE DETECTED]` | valor não razoável | A sucessora detecta a falha da predecessora, **herda** a função (Regra 2) e notifica a próxima com `-5` (Regra 7). |
+| `[RECONFIGURE]` | recebimento de `-5` | A thread aprende qual falhou (só pela mensagem) e passa a comunicar **nos dois sentidos** com a sobrevivente. |
+| *(thread falha)* | foi contornada pelas vivas | A defeituosa não recebe aviso (Regra 6) e fica bloqueada num `receive` — modela um *crash*. |
 | `[SOLE SURVIVOR]` | 2 falhas | A única thread restante executa `fa`, `fb` e `fc` periodicamente, sem comunicação (Regras 3 e 6). |
 
 > **Não há falha programada.** Uma thread só é considerada falha quando o valor que ela **realmente transmite** é julgado não razoável pelo receptor. Com as funções corretas, o anel roda saudável para sempre.
@@ -160,7 +164,6 @@ TC receives 7 from TB via Canal BC
    [exec] TC runs fc() -> 100
 TA receives -5 from TC via Canal CA
 [RECONFIGURE] TA got -5 -> learns TB failed; now communicates both ways with TC
-[ISOLATED] TB was detected as failed -> stops sending/receiving (Rule 6)
 TA sends 5 to TC via Canal AC
 TC receives 5 from TA via Canal AC
 TC sends 100 to TA via Canal CA

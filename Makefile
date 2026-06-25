@@ -12,5 +12,11 @@ $(BIN): $(SRC) channels.h thread.h functions.h validation.h
 run: $(BIN)
 	./$(BIN)
 
+# Pipeline de testes: induz falhas e verifica a resposta do sistema.
+test:
+	./run_tests.sh
+
 clean:
 	rm -f $(BIN)
+
+.PHONY: all run test clean

@@ -68,6 +68,10 @@ Each thread **always sends the result of its own function** (its *identity funct
 
 Each function has an "owner": the first **alive** thread found clockwise from its home (`owner_of`). So when a thread dies, its alive successor takes over the function immediately and the set `{fa, fb, fc}` keeps running in full. If only **one** thread remains, it owns all three (Rule 3).
 
+### Failure knowledge (pure message passing)
+
+The **channels are the only shared state**. There is no global "who is alive" array: each thread keeps its **own private view** (a local `int alive[3]`), updated **exclusively** by the messages it receives — an unreasonable value it detects directly, or a `-5` notice. As a result, `TA` only learns that `TB` failed because `TC` told it over `Canal CA` (the `-5`); no thread peeks at another's memory. The faulty thread, in turn, receives no notice (Rule 6) and simply blocks on a `receive` — the honest model of a *crash*.
+
 ---
 
 ## 3. State machine
@@ -76,9 +80,9 @@ Each function has an "owner": the first **alive** thread found clockwise from it
 |:------|:--------|:---------|
 | `[INIT]` | start | `TA` sends the first value over `Canal AB` (Rule 8). |
 | **Clockwise ring** | all alive | Token circulates `TA→TB→TC→TA`; each runs its function and forwards the result. |
-| `[FAILURE DETECTED]` | unreasonable value | The successor detects it, isolates the failure (Rule 6), **inherits** the function (Rule 2) and notifies the next thread with `-5` (Rule 7). |
-| `[RECONFIGURE]` | receipt of `-5` | The thread learns who failed and starts communicating **both ways** with the survivor. |
-| `[ISOLATED]` | the thread itself was flagged as failed | The faulty thread stops sending/receiving on its own (Rule 6). |
+| `[FAILURE DETECTED]` | unreasonable value | The successor detects its predecessor's failure, **inherits** the function (Rule 2) and notifies the next thread with `-5` (Rule 7). |
+| `[RECONFIGURE]` | receipt of `-5` | The thread learns who failed (only from the message) and starts communicating **both ways** with the survivor. |
+| *(failed thread)* | routed around by the survivors | It receives no notice (Rule 6) and blocks on a `receive` — modeling a *crash*. |
 | `[SOLE SURVIVOR]` | 2 failures | The single remaining thread runs `fa`, `fb` and `fc` periodically, with no communication (Rules 3 and 6). |
 
 > **There is no programmed failure.** A thread is considered failed only when the value it **actually transmits** is judged unreasonable by the receiver. With correct functions, the ring runs healthy forever.
@@ -153,7 +157,6 @@ TC receives 7 from TB via Canal BC
    [exec] TC runs fc() -> 100
 TA receives -5 from TC via Canal CA
 [RECONFIGURE] TA got -5 -> learns TB failed; now communicates both ways with TC
-[ISOLATED] TB was detected as failed -> stops sending/receiving (Rule 6)
 TA sends 5 to TC via Canal AC
 TC receives 5 from TA via Canal AC
 TC sends 100 to TA via Canal CA

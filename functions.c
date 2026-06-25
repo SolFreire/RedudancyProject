@@ -9,11 +9,11 @@ int fa(void)
 /* Active function of TB. Correct execution returns 50. */
 int fb(void)
 {
-    return 50;
+    return 500;
 }
 
 /* Active function of TC. Correct execution returns 100. */
 int fc(void)
 {
-    return 100;
+    return 500;
 }
